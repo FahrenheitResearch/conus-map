@@ -14,8 +14,8 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 MRMS_BASE_URLS = [
-    "https://mrms.ncep.noaa.gov/data/realtime/2D",
-    "https://mrms.nssl.noaa.gov/data/realtime/2D"
+    "https://mrms.ncep.noaa.gov/data/2D",
+    "https://mrms.agron.iastate.edu/data"
 ]
 
 def fetch_with_retry(url: str, max_retries: int = 3, timeout: int = 30) -> Optional[bytes]:
@@ -37,23 +37,50 @@ def get_latest_grib_url(product: str, base_urls: List[str] = MRMS_BASE_URLS) -> 
     """Find the latest GRIB2 file URL for a product."""
     current_time = datetime.utcnow()
     
-    for time_offset in range(0, 30, 2):
+    # Try different time windows and formats
+    for time_offset in range(0, 60, 2):  # Extended to 60 minutes
         check_time = current_time - timedelta(minutes=time_offset)
-        timestamp = check_time.strftime("%Y%m%d-%H%M%S")
+        
+        # Try multiple timestamp formats
+        timestamps = [
+            check_time.strftime("%Y%m%d-%H%M%S"),
+            check_time.strftime("%Y%m%d_%H%M%S"),
+            check_time.replace(second=0).strftime("%Y%m%d-%H%M%S"),
+            check_time.replace(second=0).strftime("%Y%m%d_%H%M%S")
+        ]
         
         for base_url in base_urls:
-            for ext in [".grib2.gz", ".grib2"]:
-                url = f"{base_url}/{product}/{product}.00.{timestamp}{ext}"
+            for timestamp in timestamps:
+                # Try different URL patterns
+                patterns = []
                 
-                try:
-                    response = requests.head(url, timeout=5)
-                    if response.status_code == 200:
-                        logger.info(f"Found latest {product}: {timestamp}")
-                        return url, check_time.strftime("%Y%m%dT%H%M%SZ")
-                except:
-                    continue
+                if "agron.iastate.edu" in base_url:
+                    # Iowa State patterns
+                    patterns.extend([
+                        f"{base_url}/{product}/{product}_00.00_{timestamp}",
+                        f"{base_url}/{product}/{product}.00.{timestamp}"
+                    ])
+                else:
+                    # NCEP patterns  
+                    patterns.extend([
+                        f"{base_url}/{product}/{product}.00.{timestamp}",
+                        f"{base_url}/{product}/CONUS/{product}.00.{timestamp}",
+                        f"{base_url}/{product}/CONUS/{product}_00.00_{timestamp}"
+                    ])
+                
+                for pattern in patterns:
+                    for ext in [".grib2.gz", ".grib2"]:
+                        url = f"{pattern}{ext}"
+                        
+                        try:
+                            response = requests.head(url, timeout=5, allow_redirects=True)
+                            if response.status_code == 200:
+                                logger.info(f"Found {product}: {url}")
+                                return url, check_time.strftime("%Y%m%dT%H%M%SZ")
+                        except:
+                            continue
     
-    logger.warning(f"No recent files found for {product}")
+    logger.warning(f"No recent files found for {product} after checking multiple patterns")
     return None
 
 def download_and_decompress(url: str, output_path: Path) -> bool:
