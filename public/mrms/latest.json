@@ -1,0 +1,10 @@
+{
+  "tileUrlTemplate": "/mrms/{product}/{timestamp}/{z}/{x}/{y}.png",
+  "products": [
+    "MergedReflectivityQCComposite",
+    "ReflectivityAtLowestAltitude"
+  ],
+  "frames": [],
+  "issued": "2025-08-10T00:00:00Z",
+  "updateIntervalSec": 120
+}

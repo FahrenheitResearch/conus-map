@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MRMS Radar - National Weather Mosaic</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; overflow: hidden; }
+        #map { position: absolute; top: 0; left: 0; right: 0; bottom: 60px; }
+        
+        .controls {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            height: 60px;
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            display: flex;
+            align-items: center;
+            padding: 0 20px;
+            gap: 20px;
+            border-top: 1px solid #ddd;
+            z-index: 1000;
+        }
+        
+        @media (prefers-color-scheme: dark) {
+            .controls { background: rgba(30, 30, 30, 0.95); border-top-color: #444; }
+            .controls button { background: #444; color: white; }
+            .controls select { background: #444; color: white; border-color: #666; }
+            .timestamp { color: #ccc; }
+            .scrubber { background: #444; }
+            .scrubber::-webkit-slider-thumb { background: #66b3ff; }
+            .scrubber::-moz-range-thumb { background: #66b3ff; }
+        }
+        
+        button {
+            background: #f0f0f0;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: all 0.2s;
+        }
+        
+        button:hover { background: #e0e0e0; transform: translateY(-1px); }
+        button:active { transform: translateY(0); }
+        
+        select {
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            background: white;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        
+        .scrubber {
+            flex: 1;
+            height: 6px;
+            background: #e0e0e0;
+            border-radius: 3px;
+            appearance: none;
+            cursor: pointer;
+        }
+        
+        .scrubber::-webkit-slider-thumb {
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            background: #4285f4;
+            border-radius: 50%;
+            cursor: grab;
+        }
+        
+        .scrubber::-moz-range-thumb {
+            width: 18px;
+            height: 18px;
+            background: #4285f4;
+            border-radius: 50%;
+            border: none;
+            cursor: grab;
+        }
+        
+        .scrubber:active::-webkit-slider-thumb { cursor: grabbing; }
+        .scrubber:active::-moz-range-thumb { cursor: grabbing; }
+        
+        .timestamp {
+            font-size: 13px;
+            color: #666;
+            min-width: 150px;
+            text-align: right;
+        }
+        
+        .loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 14px;
+            color: #666;
+            z-index: 1000;
+        }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <div class="controls">
+        <button id="playPause">▶ Play</button>
+        <select id="productSelect">
+            <option value="MergedReflectivityQCComposite">Composite Reflectivity</option>
+            <option value="ReflectivityAtLowestAltitude">Base Reflectivity</option>
+        </select>
+        <input type="range" id="scrubber" class="scrubber" min="0" max="11" value="0" step="1">
+        <span class="timestamp" id="timestamp">--:-- --</span>
+    </div>
+    <div class="loading" id="loading">Loading radar data...</div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        const CONUS_BOUNDS = [[25, -125], [49, -65]];
+        const DEFAULT_OPACITY = 0.7;
+        const ANIMATION_INTERVAL = 500;
+        
+        let map, layer1, layer2, activeLayer = 1;
+        let frames = [], currentFrame = 0, isPlaying = false, animationTimer;
+        let currentProduct = 'MergedReflectivityQCComposite';
+        
+        const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        
+        map = L.map('map', { zoomControl: true }).fitBounds(CONUS_BOUNDS);
+        
+        const baseLayer = isDark 
+            ? L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+                attribution: '© OpenStreetMap © CartoDB',
+                subdomains: 'abcd',
+                maxZoom: 19
+            })
+            : L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap contributors',
+                maxZoom: 19
+            });
+        
+        baseLayer.addTo(map);
+        
+        layer1 = L.tileLayer('', { opacity: 0, maxZoom: 18 }).addTo(map);
+        layer2 = L.tileLayer('', { opacity: 0, maxZoom: 18 }).addTo(map);
+        
+        async function loadManifest() {
+            try {
+                const response = await fetch('/mrms/latest.json');
+                const data = await response.json();
+                frames = data.frames || [];
+                
+                if (frames.length > 0) {
+                    document.getElementById('scrubber').max = frames.length - 1;
+                    loadFrame(0);
+                    document.getElementById('loading').style.display = 'none';
+                }
+            } catch (e) {
+                console.error('Failed to load manifest:', e);
+                setTimeout(loadManifest, 5000);
+            }
+        }
+        
+        function loadFrame(index) {
+            if (index < 0 || index >= frames.length) return;
+            
+            currentFrame = index;
+            const timestamp = frames[index];
+            const tileUrl = `/mrms/${currentProduct}/${timestamp}/{z}/{x}/{y}.png`;
+            
+            const nextLayer = activeLayer === 1 ? layer2 : layer1;
+            const currentLayer = activeLayer === 1 ? layer1 : layer2;
+            
+            nextLayer.setUrl(tileUrl);
+            
+            setTimeout(() => {
+                nextLayer.setOpacity(DEFAULT_OPACITY);
+                currentLayer.setOpacity(0);
+                activeLayer = activeLayer === 1 ? 2 : 1;
+            }, 100);
+            
+            document.getElementById('scrubber').value = index;
+            updateTimestamp(timestamp);
+        }
+        
+        function updateTimestamp(timestamp) {
+            const date = new Date(timestamp.replace(
+                /(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/,
+                '$1-$2-$3T$4:$5:$6Z'
+            ));
+            
+            const options = {
+                hour: 'numeric',
+                minute: '2-digit',
+                hour12: true,
+                timeZoneName: 'short'
+            };
+            
+            document.getElementById('timestamp').textContent = date.toLocaleString('en-US', options);
+        }
+        
+        function play() {
+            if (frames.length === 0) return;
+            
+            isPlaying = true;
+            document.getElementById('playPause').textContent = '⏸ Pause';
+            
+            animationTimer = setInterval(() => {
+                currentFrame = (currentFrame + 1) % frames.length;
+                loadFrame(currentFrame);
+            }, ANIMATION_INTERVAL);
+        }
+        
+        function pause() {
+            isPlaying = false;
+            document.getElementById('playPause').textContent = '▶ Play';
+            clearInterval(animationTimer);
+        }
+        
+        document.getElementById('playPause').addEventListener('click', () => {
+            isPlaying ? pause() : play();
+        });
+        
+        document.getElementById('scrubber').addEventListener('input', (e) => {
+            pause();
+            loadFrame(parseInt(e.target.value));
+        });
+        
+        document.getElementById('productSelect').addEventListener('change', (e) => {
+            currentProduct = e.target.value;
+            loadFrame(currentFrame);
+        });
+        
+        document.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                isPlaying ? pause() : play();
+            }
+        });
+        
+        loadManifest();
+        setInterval(loadManifest, 120000);
+    </script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+name: Build MRMS Tiles
+
+on:
+  push:
+    branches: [ main ]
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Install system dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          libeccodes0 \
+          libeccodes-dev \
+          gdal-bin \
+          libgdal-dev \
+          python3-pip
+
+    - name: Install Python dependencies
+      run: |
+        pip install --upgrade pip
+        pip install \
+          xarray \
+          cfgrib \
+          eccodes \
+          rasterio \
+          numpy \
+          Pillow \
+          requests \
+          mercantile
+
+    - name: Create/checkout gh-pages branch
+      run: |
+        git config --global user.email "actions@github.com"
+        git config --global user.name "GitHub Actions"
+        
+        if git ls-remote --heads origin gh-pages | grep gh-pages; then
+          git fetch origin gh-pages
+          git checkout gh-pages
+          git pull origin gh-pages
+          git checkout main -- .
+        else
+          git checkout -b gh-pages
+        fi
+
+    - name: Generate tiles
+      run: |
+        python tools/generate_tiles.py
+      continue-on-error: true
+
+    - name: Check for changes
+      id: check_changes
+      run: |
+        git add public/
+        if git diff --staged --quiet; then
+          echo "has_changes=false" >> $GITHUB_OUTPUT
+        else
+          echo "has_changes=true" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Commit and push changes
+      if: steps.check_changes.outputs.has_changes == 'true'
+      run: |
+        git commit -m "Update MRMS tiles - $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+        git push origin gh-pages
+
+    - name: Setup GitHub Pages
+      if: github.ref == 'refs/heads/main'
+      uses: actions/configure-pages@v4
+
+    - name: Upload Pages artifact
+      if: steps.check_changes.outputs.has_changes == 'true'
+      uses: actions/upload-pages-artifact@v3
+      with:
+        path: ./public
+
+    - name: Deploy to GitHub Pages
+      if: steps.check_changes.outputs.has_changes == 'true'
+      id: deployment
+      uses: actions/deploy-pages@v4
