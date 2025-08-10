@@ -6,6 +6,8 @@ Zero-keys NOAA MRMS national weather radar mosaic, hosted entirely on GitHub (Pa
 
 This project provides a real-time weather radar visualization using NOAA's Multi-Radar Multi-Sensor (MRMS) data. It automatically fetches the latest radar data every 5 minutes, processes it into web-friendly tiles, and serves an interactive map through GitHub Pages.
 
+**⚠️ Current Status**: MRMS servers are currently unavailable (as of August 2025). The demo uses simulated radar data. See [MRMS_DATA_NOTES.md](MRMS_DATA_NOTES.md) for details and alternatives.
+
 ### Features
 
 - **Full CONUS radar coverage** with 2-minute resolution
